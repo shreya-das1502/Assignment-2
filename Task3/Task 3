@@ -1,0 +1,384 @@
+import os
+import time
+import warnings
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+import cv2
+warnings.filterwarnings("ignore")
+ 
+from sklearn.metrics import (
+    classification_report, confusion_matrix,
+    accuracy_score, precision_score, recall_score, f1_score
+)
+ 
+import tensorflow as tf
+from tensorflow.keras.models import Model, Sequential
+from tensorflow.keras.layers import (
+    Conv2D, MaxPooling2D, Flatten, Dense, Dropout,
+    GlobalAveragePooling2D, Input
+)
+from tensorflow.keras.optimizers import Adam
+from tensorflow.keras.applications import VGG16
+from tensorflow.keras.preprocessing.image import ImageDataGenerator
+from tensorflow.keras.callbacks import EarlyStopping
+ 
+# CONFIG  ← update DATASET_PATH to wherever your xray folder lives
+DATASET_PATH = r"C:\Users\Shrey\Downloads\xray\chest_xray" 
+                                     
+ 
+IMG_SIZE            = (128, 128)
+BATCH_SIZE          = 32
+EPOCHS_CNN          = 20
+EPOCHS_VGG_FREEZE   = 10
+EPOCHS_VGG_UNFREEZE = 10
+LR_DEFAULT          = 1e-3
+LR_FINETUNE         = 1e-5
+SEED                = 42
+ 
+tf.random.set_seed(SEED)
+np.random.seed(SEED)
+ 
+# HELPER — load one split from disk
+def load_split(root: str, split: str):
+    """
+    Loads root/<split>/NORMAL/ and root/<split>/PNEUMONIA/.
+    Returns X float32 [0,1] shape (N,128,128,3), y int shape (N,).
+    """
+    images, labels = [], []
+    for cls_idx, cls_name in enumerate(["NORMAL", "PNEUMONIA"]):
+        folder = os.path.join(root, split, cls_name)
+        if not os.path.isdir(folder):
+            raise FileNotFoundError(
+                f"Folder not found: {folder}\n"
+                f"Check DATASET_PATH = '{root}'"
+            )
+        fnames = [f for f in os.listdir(folder)
+                  if f.lower().endswith((".jpg", ".jpeg", ".png"))]
+        print(f"    [{split.upper():5s}] {cls_name:10s} — {len(fnames)} images")
+        for fname in fnames:
+            img = cv2.imread(os.path.join(folder, fname))
+            if img is None:
+                continue
+            img = cv2.resize(img, IMG_SIZE)
+            img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+            images.append(img)
+            labels.append(cls_idx)
+    X = np.array(images, dtype=np.float32) / 255.0
+    y = np.array(labels, dtype=np.int32)
+    return X, y
+ 
+ 
+def make_train_generator():
+    """Returns a fresh augmented generator for the training set."""
+    datagen = ImageDataGenerator(
+        horizontal_flip=True,
+        zoom_range=0.2,
+        rotation_range=15,
+        width_shift_range=0.1,
+        height_shift_range=0.1,
+    )
+    datagen.fit(X_train)
+    return datagen.flow(X_train, y_train, batch_size=BATCH_SIZE, seed=SEED)
+ 
+ 
+# TASK 11 — DATASET PREPARATION
+print("\n" + "="*60)
+print("TASK 11 — Dataset Preparation")
+print("="*60)
+ 
+print(f"\n  Loading dataset from: {DATASET_PATH}\n")
+X_train, y_train = load_split(DATASET_PATH, "train")
+X_val,   y_val   = load_split(DATASET_PATH, "val")
+X_test,  y_test  = load_split(DATASET_PATH, "test")
+ 
+print(f"\n  Split sizes:")
+print(f"    Train : {len(X_train):5d}  (NORMAL={int(np.sum(y_train==0))}, PNEUMONIA={int(np.sum(y_train==1))})")
+print(f"    Val   : {len(X_val):5d}  (NORMAL={int(np.sum(y_val==0))},  PNEUMONIA={int(np.sum(y_val==1))})")
+print(f"    Test  : {len(X_test):5d}  (NORMAL={int(np.sum(y_test==0))},  PNEUMONIA={int(np.sum(y_test==1))})")
+ 
+# Derived constants — available to all tasks below
+steps_per_epoch  = max(1, len(X_train) // BATCH_SIZE)
+validation_steps = max(1, len(X_val)   // BATCH_SIZE)
+ 
+# 3×2 sample grid (3 NORMAL, 3 PNEUMONIA from training set)
+fig, axes = plt.subplots(2, 3, figsize=(10, 7))
+fig.suptitle("Sample Chest X-Rays — Training Set (3 NORMAL | 3 PNEUMONIA)",
+             fontsize=14, fontweight="bold")
+for row, (cls_idx, cls_name) in enumerate([(0, "NORMAL"), (1, "PNEUMONIA")]):
+    idxs = np.where(y_train == cls_idx)[0][:3]
+    for col, idx in enumerate(idxs):
+        axes[row, col].imshow(X_train[idx])
+        axes[row, col].set_title(cls_name, fontsize=10)
+        axes[row, col].axis("off")
+plt.tight_layout()
+plt.savefig("task11_sample_grid.png", dpi=150)
+print("\n  Saved: task11_sample_grid.png")
+ 
+
+
+ 
+# TASK 12 - CUSTOM CNN FROM SCRATCH
+print("\n" + "="*60)
+print("TASK 12 - Custom CNN from Scratch")
+print("="*60)
+ 
+def build_custom_cnn(input_shape=(128, 128, 3)):
+    model = Sequential([
+        Input(shape=input_shape),
+        Conv2D(32,  (3, 3), activation="relu"),
+        MaxPooling2D((2, 2)),
+        Conv2D(64,  (3, 3), activation="relu"),
+        MaxPooling2D((2, 2)),
+        Conv2D(128, (3, 3), activation="relu"),
+        MaxPooling2D((2, 2)),
+        Flatten(),
+        Dense(256, activation="relu"),
+        Dropout(0.5),
+        Dense(1, activation="sigmoid"),
+    ], name="CustomCNN")
+    return model
+ 
+cnn_model = build_custom_cnn()
+cnn_model.compile(optimizer=Adam(learning_rate=LR_DEFAULT),
+                  loss="binary_crossentropy",
+                  metrics=["accuracy"])
+cnn_model.summary()
+cnn_params = cnn_model.count_params()
+print(f"\n  Total parameters: {cnn_params:,}")
+ 
+t0_cnn = time.time()
+cnn_history = cnn_model.fit(
+    make_train_generator(),              # fresh generator each fit call
+    steps_per_epoch=steps_per_epoch,
+    epochs=EPOCHS_CNN,
+    validation_data=(X_val, y_val),
+    callbacks=[EarlyStopping(patience=5, restore_best_weights=True, verbose=1)],
+    verbose=1,
+)
+cnn_train_time = time.time() - t0_cnn
+print(f"\n  CNN training time: {cnn_train_time:.1f}s")
+ 
+# Training / validation curves
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
+fig.suptitle("Custom CNN — Training Curves", fontsize=14, fontweight="bold")
+ 
+ax1.plot(cnn_history.history["accuracy"],     label="Train Accuracy")
+ax1.plot(cnn_history.history["val_accuracy"], label="Val Accuracy")
+ax1.set_title("Accuracy"); ax1.set_xlabel("Epoch"); ax1.legend(); ax1.grid(True)
+ 
+ax2.plot(cnn_history.history["loss"],     label="Train Loss")
+ax2.plot(cnn_history.history["val_loss"], label="Val Loss")
+ax2.set_title("Loss"); ax2.set_xlabel("Epoch"); ax2.legend(); ax2.grid(True)
+ 
+plt.tight_layout()
+plt.savefig("task12_cnn_curves.png", dpi=150)
+print("  Saved: task12_cnn_curves.png")
+ 
+# Evaluate on held-out TEST set
+y_pred_cnn_prob = cnn_model.predict(X_test, verbose=0).flatten()
+y_pred_cnn      = (y_pred_cnn_prob >= 0.5).astype(int)
+ 
+cnn_accuracy  = accuracy_score(y_test,  y_pred_cnn)
+cnn_precision = precision_score(y_test, y_pred_cnn, zero_division=0)
+cnn_recall    = recall_score(y_test,    y_pred_cnn, zero_division=0)
+cnn_f1        = f1_score(y_test,        y_pred_cnn, zero_division=0)
+ 
+print(f"\n  CNN Test Accuracy : {cnn_accuracy:.4f}")
+print(f"  CNN F1-Score      : {cnn_f1:.4f}")
+print("\n  Classification Report:")
+print(classification_report(y_test, y_pred_cnn,
+      target_names=["NORMAL", "PNEUMONIA"], zero_division=0))
+
+
+
+# TASK 13 — TRANSFER LEARNING WITH VGG16
+print("\n" + "="*60)
+print("TASK 13 — Transfer Learning with VGG16")
+print("="*60)
+ 
+# Freeze all base layers, train classification head 
+print("\n  Phase 1: Freeze ALL VGG16 base layers — train head for 10 epochs")
+ 
+base_model = VGG16(weights="imagenet", include_top=False, input_shape=(128, 128, 3))
+base_model.trainable = False
+ 
+inputs  = Input(shape=(128, 128, 3))
+x       = base_model(inputs, training=False)
+x       = GlobalAveragePooling2D()(x)
+x       = Dense(256, activation="relu")(x)
+x       = Dropout(0.4)(x)
+outputs = Dense(1, activation="sigmoid")(x)
+ 
+vgg_model = Model(inputs, outputs, name="VGG16_TransferLearning")
+vgg_model.compile(optimizer=Adam(learning_rate=LR_DEFAULT),
+                  loss="binary_crossentropy",
+                  metrics=["accuracy"])
+vgg_model.summary()
+ 
+t0_vgg = time.time()
+freeze_history = vgg_model.fit(
+    make_train_generator(),              # fresh generator
+    steps_per_epoch=steps_per_epoch,
+    epochs=EPOCHS_VGG_FREEZE,
+    validation_data=(X_val, y_val),
+    callbacks=[EarlyStopping(patience=5, restore_best_weights=True, verbose=1)],
+    verbose=1,
+)
+ 
+# Unfreeze last 4 VGG16 layers, fine-tune at low lr
+print("\n  Phase 2: Unfreeze last 4 VGG16 layers — fine-tune for 10 epochs (lr=1e-5)")
+ 
+for layer in base_model.layers[-4:]:
+    layer.trainable = True
+ 
+vgg_model.compile(optimizer=Adam(learning_rate=LR_FINETUNE),
+                  loss="binary_crossentropy",
+                  metrics=["accuracy"])
+ 
+unfreeze_history = vgg_model.fit(
+    make_train_generator(),              # fresh generator
+    steps_per_epoch=steps_per_epoch,
+    epochs=EPOCHS_VGG_UNFREEZE,
+    validation_data=(X_val, y_val),
+    callbacks=[EarlyStopping(patience=5, restore_best_weights=True, verbose=1)],
+    verbose=1,
+)
+vgg_train_time = time.time() - t0_vgg
+print(f"\n  VGG16 total training time: {vgg_train_time:.1f}s")
+ 
+# Combined training curves — both phases on one plot
+def merge_history(h1, h2):
+    merged = {}
+    for key in h1.history:
+        merged[key] = h1.history[key] + h2.history.get(key, [])
+    return merged
+ 
+vgg_merged = merge_history(freeze_history, unfreeze_history)
+n_freeze   = len(freeze_history.history["accuracy"])
+ 
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
+fig.suptitle("VGG16 Transfer Learning — Curves (Phase 1: Freeze | Phase 2: Unfreeze)",
+             fontsize=13, fontweight="bold")
+ 
+for ax, metric, title in [(ax1, "accuracy", "Accuracy"), (ax2, "loss", "Loss")]:
+    epochs_total = range(1, len(vgg_merged[metric]) + 1)
+    ax.plot(epochs_total, vgg_merged[metric],          label=f"Train {title}")
+    ax.plot(epochs_total, vgg_merged[f"val_{metric}"], label=f"Val {title}")
+    ax.axvline(x=n_freeze + 0.5, color="red", linestyle="--", linewidth=1.5,
+               label="Unfreeze boundary")
+    ylim = ax.get_ylim()
+    ax.text(n_freeze * 0.5,       ylim[0], "← Frozen",    fontsize=8,
+            color="red", ha="center", va="bottom")
+    ax.text(n_freeze + (len(vgg_merged[metric]) - n_freeze) * 0.5,
+            ylim[0], "Fine-tune →", fontsize=8, color="red", ha="center", va="bottom")
+    ax.set_title(title); ax.set_xlabel("Epoch"); ax.legend(); ax.grid(True)
+ 
+plt.tight_layout()
+plt.savefig("task13_vgg_curves.png", dpi=150)
+print("  Saved: task13_vgg_curves.png")
+ 
+# Evaluate on held-out TEST set
+y_pred_vgg_prob = vgg_model.predict(X_test, verbose=0).flatten()
+y_pred_vgg      = (y_pred_vgg_prob >= 0.5).astype(int)
+ 
+vgg_accuracy  = accuracy_score(y_test,  y_pred_vgg)
+vgg_precision = precision_score(y_test, y_pred_vgg, zero_division=0)
+vgg_recall    = recall_score(y_test,    y_pred_vgg, zero_division=0)
+vgg_f1        = f1_score(y_test,        y_pred_vgg, zero_division=0)
+ 
+print(f"\n  VGG16 Test Accuracy : {vgg_accuracy:.4f}")
+print(f"  VGG16 F1-Score      : {vgg_f1:.4f}")
+print("\n  Classification Report:")
+print(classification_report(y_test, y_pred_vgg,
+      target_names=["NORMAL", "PNEUMONIA"], zero_division=0))
+
+
+
+
+# TASK 14 — COMPARISON & ANALYSIS
+print("\n" + "="*60)
+print("TASK 14 — Comparison & Analysis")
+print("="*60)
+ 
+vgg_params = vgg_model.count_params()
+ 
+# Comparison DataFrame
+comparison_df = pd.DataFrame({
+    "Model":                     ["Custom CNN", "VGG16 Transfer Learning"],
+    "Test Accuracy":             [round(cnn_accuracy,  4), round(vgg_accuracy,  4)],
+    "Precision":                 [round(cnn_precision, 4), round(vgg_precision, 4)],
+    "Recall":                    [round(cnn_recall,    4), round(vgg_recall,    4)],
+    "F1-Score":                  [round(cnn_f1,        4), round(vgg_f1,        4)],
+    "Total Parameters":          [f"{cnn_params:,}",       f"{vgg_params:,}"],
+    "Approx. Training Time (s)": [round(cnn_train_time, 1), round(vgg_train_time, 1)],
+})
+ 
+print("\n  Model Comparison Table:")
+print(comparison_df.to_string(index=False))
+ 
+# Confusion matrices side-by-side
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
+fig.suptitle("Confusion Matrices — Custom CNN vs VGG16 (Test Set)",
+             fontsize=14, fontweight="bold")
+ 
+for ax, y_pred, title in [
+    (ax1, y_pred_cnn, "Custom CNN"),
+    (ax2, y_pred_vgg, "VGG16 Transfer Learning"),
+]:
+    cm = confusion_matrix(y_test, y_pred)
+    sns.heatmap(cm, annot=True, fmt="d", cmap="Blues",
+                xticklabels=["NORMAL", "PNEUMONIA"],
+                yticklabels=["NORMAL", "PNEUMONIA"],
+                ax=ax)
+    ax.set_title(title, fontsize=12)
+    ax.set_xlabel("Predicted Label")
+    ax.set_ylabel("True Label")
+ 
+plt.tight_layout()
+plt.savefig("task14_confusion_matrices.png", dpi=150)
+print("  Saved: task14_confusion_matrices.png")
+
+
+
+# Markdown analysis
+analysis = """
+## Analysis — Why Transfer Learning Outperforms (or Underperforms) the Custom CNN
+ 
+Transfer learning with VGG16 pre-trained on ImageNet typically outperforms a custom
+CNN trained from scratch on medical imaging tasks for several interconnected reasons.
+ 
+**Feature reuse from ImageNet pre-training** is the core advantage. VGG16 was trained
+on 1.2 million natural images across 1,000 classes, learning a rich hierarchy of
+low-level features (edges, textures, blobs in early layers) and progressively abstract
+mid-level patterns in deeper layers. These generic visual features transfer well to
+chest X-rays, where structural patterns such as lung field opacity, vascular markings,
+and tissue texture share many low-frequency statistical properties with natural images.
+By initialising with these weights, VGG16 begins training far closer to a useful
+representation than a randomly initialised CNN.
+ 
+**Data efficiency** is the second key benefit. Medical imaging datasets are
+notoriously small relative to natural image benchmarks. A custom CNN trained from
+scratch on this scale risks underfitting the convolutional weights and overfitting the
+dense head. VGG16 circumvents this: the frozen base acts as a powerful fixed feature
+extractor, and only the lightweight classification head needs to be learned from the
+limited in-domain data.
+ 
+**Fine-tuning amplifies this further.** Unfreezing the last 4 VGG16 layers at a
+reduced learning rate (1e-5) allows domain-specific adaptation — the filters adjust
+subtly to X-ray contrast characteristics — without catastrophic forgetting of the
+broader feature representations learned on ImageNet.
+ 
+If VGG16 underperforms in a specific run, likely causes are: (a) domain gap between
+RGB natural images and grayscale-like X-rays converted to 3-channel input, (b) the
+relatively small input size (128×128 vs. VGG16's native 224×224) compressing spatial
+information, or (c) class imbalance in the Kaggle dataset (~3.7× more PNEUMONIA than
+NORMAL images in train), which can bias both models toward the majority class.
+ 
+In summary, transfer learning is preferred for small-scale biomedical imaging tasks
+because it trades the cost of large-dataset pre-training (done externally on ImageNet)
+for strong generalisation at minimal in-domain data cost.
+"""
+print(analysis)
+ 

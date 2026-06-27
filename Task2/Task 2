@@ -1,0 +1,580 @@
+import numpy as np
+import pandas as pd
+from sklearn.model_selection import train_test_split
+
+np.random.seed(42)
+
+# parameters of the dataset
+n_patients = 1000
+timesteps = 72
+n_features = 5
+
+# allocating arrays
+X = np.zeros((
+    n_patients,
+    timesteps,
+    n_features
+))
+y = np.zeros(n_patients)
+
+# number of deterioriating patients
+n_deteriorating = int(0.1*n_patients)
+deterioration_indices = np.random.choice(
+    n_patients,
+    n_deteriorating,
+    replace=False
+)
+
+# generating data
+for i in range(n_patients):
+
+    # Stable Patients
+    if i not in deterioration_indices:
+
+        # Random baseline physiology for each stable patient
+        hr_mean = np.random.uniform(
+            78,
+            95
+        )
+
+        spo2_mean = np.random.uniform(
+            95,
+            99
+        )
+
+        rr_mean = np.random.uniform(
+            16,
+            22
+        )
+
+        bp_mean = np.random.uniform(
+            110,
+            130
+        )
+
+        lactate_mean = np.random.uniform(
+            1.2,
+            2.4
+        )
+
+        heart_rate = np.random.normal(
+            hr_mean,
+            12,
+            timesteps
+        )
+
+        spo2 = np.random.normal(
+            spo2_mean,
+            2,
+            timesteps
+        )
+
+        resp_rate = np.random.normal(
+            rr_mean,
+            3,
+            timesteps
+        )
+
+        systolic_bp = np.random.normal(
+            bp_mean,
+            12,
+            timesteps
+        )
+
+        lactate = np.random.normal(
+            lactate_mean,
+            0.7,
+            timesteps
+        )
+
+        # Small random fluctuations over time
+        heart_rate += np.random.normal(
+            0,
+            2,
+            timesteps
+        )
+
+        spo2 += np.random.normal(
+            0,
+            0.5,
+            timesteps
+        )
+
+        resp_rate += np.random.normal(
+            0,
+            1,
+            timesteps
+        )
+
+        systolic_bp += np.random.normal(
+            0,
+            3,
+            timesteps
+        )
+
+        lactate += np.random.normal(
+            0,
+            0.2,
+            timesteps
+        )
+
+        label = 0
+
+    # Deteriorating Patients
+    else:
+
+        # Every deteriorating patient follows a different trajectory
+        trend = np.linspace(
+            0,
+            np.random.uniform(
+                0.4,
+                1.2
+            ),
+            timesteps
+        )
+
+        hr_base = np.random.uniform(
+            82,
+            98
+        )
+
+        spo2_base = np.random.uniform(
+            94,
+            98
+        )
+
+        rr_base = np.random.uniform(
+            18,
+            22
+        )
+
+        bp_base = np.random.uniform(
+            108,
+            122
+        )
+
+        lactate_base = np.random.uniform(
+            1.5,
+            2.5
+        )
+
+        heart_rate = (
+            np.random.normal(
+                hr_base,
+                12,
+                timesteps
+            )
+            + np.random.uniform(
+                8,
+                20
+            ) * trend
+            + np.random.normal(
+                0,
+                3,
+                timesteps
+            )
+        )
+
+        spo2 = (
+            np.random.normal(
+                spo2_base,
+                2,
+                timesteps
+            )
+            - np.random.uniform(
+                2,
+                6
+            ) * trend
+            + np.random.normal(
+                0,
+                0.8,
+                timesteps
+            )
+        )
+
+        resp_rate = (
+            np.random.normal(
+                rr_base,
+                3,
+                timesteps
+            )
+            + np.random.uniform(
+                3,
+                8
+            ) * trend
+            + np.random.normal(
+                0,
+                1.5,
+                timesteps
+            )
+        )
+
+        systolic_bp = (
+            np.random.normal(
+                bp_base,
+                12,
+                timesteps
+            )
+            - np.random.uniform(
+                5,
+                18
+            ) * trend
+            + np.random.normal(
+                0,
+                4,
+                timesteps
+            )
+        )
+
+        lactate = (
+            np.random.normal(
+                lactate_base,
+                0.7,
+                timesteps
+            )
+            + np.random.uniform(
+                0.8,
+                2.0
+            ) * trend
+            + np.random.normal(
+                0,
+                0.3,
+                timesteps
+            )
+        )
+
+        label = 1
+
+    X[i] = np.column_stack([
+        heart_rate,
+        spo2,
+        resp_rate,
+        systolic_bp,
+        lactate
+    ])
+
+    y[i] = label
+
+# train / validation / test split
+X_train, X_temp, y_train, y_temp = train_test_split(
+    X,
+    y,
+    test_size=0.30,
+    stratify=y,
+    random_state=42
+)
+X_val, X_test, y_val, y_test = train_test_split(
+    X_temp,
+    y_temp,
+    test_size=0.50,
+    stratify=y_temp,
+    random_state=42
+)
+
+# dataset shape
+print("Dataset Shape:", X.shape)
+print("Labels Shape:", y.shape)
+
+# first patient record
+feature_names = [
+    "heart_rate",
+    "spo2",
+    "resp_rate",
+    "systolic_bp",
+    "lactate"
+]
+
+patient_df = pd.DataFrame(
+    X[0],
+    columns=feature_names
+)
+
+print(patient_df.head())
+
+# stable vs deteriorating patient
+stable_idx = np.where(y == 0)[0][0]
+
+stable_df = pd.DataFrame(
+    X[stable_idx],
+    columns=feature_names
+)
+
+print("Stable Patient")
+print(stable_df.head())
+
+deteriorating_idx = np.where(y == 1)[0][0]
+
+deteriorating_df = pd.DataFrame(
+    X[deteriorating_idx],
+    columns=feature_names
+)
+
+print("Deteriorating Patient")
+print(deteriorating_df.head())
+
+# display class distribution
+import matplotlib.pyplot as plt
+
+unique, counts = np.unique(y, return_counts=True)
+
+plt.figure(figsize=(6,4))
+plt.bar(
+    ["Stable", "Deteriorating"],
+    counts
+)
+plt.title("Class Distribution")
+plt.ylabel("Number of Patients")
+plt.savefig("Class_Dist")
+
+# display one patient's vitals over 6 hours
+all_data = X.reshape(-1, 5)
+
+summary_df = pd.DataFrame(
+    all_data,
+    columns=feature_names
+)
+
+print(summary_df.describe())
+
+# building CNN model
+import tensorflow as tf
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import (
+    Conv1D,
+    MaxPooling1D,
+    Bidirectional,
+    LSTM,
+    Dense,
+    Dropout
+)
+
+model = Sequential([
+    Conv1D(
+        filters=64,
+        kernel_size=3,
+        activation='relu',
+        input_shape=(72,5)
+    ),
+    MaxPooling1D(
+        pool_size=2
+    ),
+    Conv1D(
+        filters=128,
+        kernel_size=3,
+        activation='relu'
+    ),
+    Bidirectional(
+        LSTM(
+            64,
+            return_sequences=False
+        )
+    ),
+    Dropout(0.3),
+    Dense(
+        64,
+        activation='relu'
+    ),
+    Dense(
+        1,
+        activation='sigmoid'
+    )
+])
+model.summary()
+
+
+# training
+from sklearn.utils.class_weight import compute_class_weight
+
+from tensorflow.keras.callbacks import (
+    EarlyStopping,
+    ReduceLROnPlateau
+)
+
+# compiling model
+model.compile(
+    optimizer='adam',
+    loss='binary_crossentropy',
+    metrics=[tf.keras.metrics.AUC(name='auc')]
+)
+
+# compute class weights
+classes = np.unique(y_train)
+weights = compute_class_weight(
+    class_weight='balanced',
+    classes=classes,
+    y=y_train
+)
+class_weights = dict(zip(classes,weights))
+print("Class Weights: ", class_weights)
+
+# call backs
+early_stop = EarlyStopping(
+    monitor='val_auc',
+    patience=5,
+    restore_best_weights=True,
+    mode='max'
+)
+reduce_lr = ReduceLROnPlateau(
+    monitor='val_loss',
+    factor=0.5,
+    patience=3,
+    verbose=1
+)
+
+# train
+history = model.fit(
+    X_train,
+    y_train,
+    validation_data=(X_val,y_val),
+    epochs=30,
+    batch_size=32,
+    class_weight=class_weights,
+    callbacks=[early_stop,reduce_lr]
+)
+
+# plot loss curve
+import matplotlib.pyplot as plt 
+plt.figure(figsize=(8,5))
+plt.plot(
+    history.history['loss'],
+    label='Train Loss'
+)
+plt.plot(
+    history.history['val_loss'],
+    label='Validation Loss'
+)
+plt.title("Loss Curve")
+plt.xlabel("Epoch")
+plt.ylabel("Loss")
+plt.legend()
+plt.grid()
+plt.savefig("Loss Curve")
+
+# plot AUC curve
+plt.figure(figsize=(8,5))
+plt.plot(
+    history.history['auc'],
+    label='Train AUC'
+)
+plt.plot(
+    history.history['val_auc'],
+    label='Validation AUC'
+)
+plt.title("AUC Curve")
+plt.xlabel("Epoch")
+plt.ylabel("AUC")
+plt.legend()
+plt.grid()
+plt.savefig("AUC Curve")
+
+# model evaluation
+from sklearn.metrics import (accuracy_score,precision_score,recall_score,f1_score,roc_auc_score
+                    ,average_precision_score,roc_curve,precision_recall_curve,confusion_matrix)
+
+# predictions
+y_prob = model.predict(X_test).flatten()
+y_pred = (y_prob >= 0.5).astype(int)
+
+# metrics
+accuracy = accuracy_score(y_test,y_pred)
+precision = precision_score(y_test,y_pred)
+recall = recall_score(y_test,y_pred)
+f1 = f1_score(y_test,y_pred)
+auroc = roc_auc_score(y_test,y_prob)
+auprc = average_precision_score(y_test,y_prob)
+
+print("\nTEST METRICS")
+print(f"Accuracy : {accuracy:.4f}")
+print(f"Precision: {precision:.4f}")
+print(f"Recall   : {recall:.4f}")
+print(f"F1 Score : {f1:.4f}")
+print(f"AUROC    : {auroc:.4f}")
+print(f"AUPRC    : {auprc:.4f}")
+
+# ROC curve
+fpr, tpr, _ = roc_curve(y_test,y_prob)
+plt.figure(figsize=(7,5))
+plt.plot(fpr, tpr)
+plt.plot([0,1],[0,1],'--')
+plt.title("ROC Curve")
+plt.xlabel("False Positive Rate")
+plt.ylabel("True Positive Rate")
+plt.grid()
+plt.savefig("ROC Curve")
+
+# precision-recall curve
+precision_curve, recall_curve, _ = precision_recall_curve(y_test,y_prob)
+plt.figure(figsize=(7,5))
+plt.plot(recall_curve,precision_curve)
+plt.title("Precision Recall Curve")
+plt.xlabel("Recall")
+plt.ylabel("Precision")
+plt.grid()
+plt.savefig("Precision-Recall Curve")
+
+# confusion matrix heatmap
+import seaborn as sns
+cm = confusion_matrix(y_test,y_pred)
+plt.figure(figsize=(6,5))
+sns.heatmap(
+cm,
+    annot=True,
+    fmt='d',
+    cmap='Blues'
+)
+plt.title("Confusion Matrix")
+plt.xlabel("Predicted")
+plt.ylabel("Actual")
+plt.savefig("Confusion Matrix")
+
+# threshold optimization
+thresholds = np.arange(0.10,0.91,0.05)
+f1_scores = []
+for threshold in thresholds:
+    pred = (
+        y_prob >= threshold
+    ).astype(int)
+
+    score = f1_score(
+        y_test,
+        pred
+    )
+    f1_scores.append(score)
+
+best_index = np.argmax(f1_scores)
+best_threshold = thresholds[best_index]
+best_f1 = f1_scores[best_index]
+print(f"Optimal Threshold = {best_threshold:.2f}")
+print(f"Best F1 Score = {best_f1:.4f}")
+
+# f1 score vs threshold
+plt.figure(figsize=(8,5))
+plt.plot(
+    thresholds,
+    f1_scores,
+    marker='o'
+)
+plt.title("F1 Score vs Threshold")
+plt.xlabel("Classification Threshold")
+plt.ylabel("F1 Score")
+plt.grid()
+plt.savefig("F1vsThresh")
+
+# re-evaluate optimal threshold
+optimal_pred = (y_prob >= best_threshold).astype(int)
+default_f1 = f1_score(y_test,y_pred)
+
+optimal_f1 = f1_score(y_test,optimal_pred)
+summary = pd.DataFrame({
+    "Threshold":[
+        0.50,
+        best_threshold
+    ],
+
+    "F1 Score":[
+        default_f1,
+        optimal_f1
+    ]
+})
+print("\nThreshold Comparison")
+print(summary)
